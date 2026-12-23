@@ -4,7 +4,8 @@ A small pixel art editor for a tablet with a pencil. It runs in the browser, wor
 
 Open https://www.rasmusostlund.com/pixel-desk/ in Safari, tap Share, then Add to Home Screen, and open it from there.
 
-- Hard-edged brush and eraser, fill, colour picker, select and move, mirror, layers, frames with onion skin and a looping preview.
+- Hard-edged brush and eraser, fill, colour picker, select and move, mirror, layers, frames with onion layers and a looping preview.
+- Shades of the current colour, and any other sprite as a transparent reference under the drawing.
 - The pencil draws; one finger moves the canvas, two fingers zoom. Two-finger tap undoes, three-finger tap redoes.
 - Drawings are stored on the device. Sync talks only to GitHub's API, with a token that you enter in Settings and that stays on the device.
 

@@ -12,7 +12,9 @@ let S = null;            // the open sprite: doc, frames, guide image, palette, 
 let f = 0, l = 0;        // current frame and layer
 let tool = "brush", before = "brush", colour = "#000000", sizes = { ...TIPS };
 let view = { x: 0, y: 0, z: 4 }, undo = [], redo = [], clip = null, sel = null;
-let mirror = false, grid = false, onion = true, playing = true, guideAlpha = .35, finger = false;
+let onion = { on: true, before: 1, after: 1, tint: true, front: false, alpha: .4 }, ghost = null;   // ghost: the onion layers as one picture
+let base = "#000000", step = 0;   // the shade strip: `colour` is `step` shades from `base`
+let mirror = false, grid = false, playing = true, guideAlpha = .35, finger = false;
 let dirtyView = false, saveTimer = 0, saving = Promise.resolve(), changed = false;
 const flats = [];        // per frame: { c: canvas, x: its context, p: pixels }
 let stale = false;       // the current frame changed and is redrawn at the next screen update
@@ -23,12 +25,14 @@ const size = () => sizes[tool] || 1;
 
 export async function openEditor(open) {
   finger = !!await db.get("kv", "finger");
+  onion = { ...onion, ...await db.get("kv", "onion") };
   S = { ...open, doc: structuredClone(open.doc) };
   S.guideImg = null;
   if (S.guide) { const i = new Image(); i.onload = () => { if (S) { S.guideImg = i; paint(); } }; i.src = S.guide; }
-  f = 0; l = S.doc.layers.length - 1; undo = []; redo = []; sel = null; changed = !!open.isNew; onion = true; playing = true;
+  f = 0; l = S.doc.layers.length - 1; undo = []; redo = []; sel = null; changed = !!open.isNew; ghost = null; playing = true;
   if (!S.palette.includes(colour)) colour = S.palette[0];
   $("editor").hidden = false;
+  drawRef(); drawOnion();
   $("name").textContent = S.doc.id;
   refreshAll(); fit(); setTool("brush");
   if (changed) await saveNow(true);
@@ -98,7 +102,7 @@ function flat(i) {
   flats[i].p = p;
 }
 function refreshAll() {
-  flats.length = 0; stale = false;
+  flats.length = 0; ghost = null; stale = false;
   S.frames.forEach((_, i) => flat(i));
   $("undo").disabled = !undo.length; $("redo").disabled = !redo.length;
   drawPalette(); drawLayers(); drawTimeline(); paint();
@@ -138,8 +142,11 @@ function render() {
   ctx.imageSmoothingEnabled = z < 1;
   const put = (img, alpha) => { ctx.globalAlpha = alpha; ctx.drawImage(img, x, y, w * z, h * z); ctx.globalAlpha = 1; };
   if (S.guideImg) put(S.guideImg, guideAlpha);
-  if (onion && S.frames.length > 1) { if (f) put(flats[f - 1].c, .3); if (f < S.frames.length - 1) put(flats[f + 1].c, .15); }
+  if (S.ref) { const r = refRect(); ctx.globalAlpha = S.ref.alpha; ctx.drawImage(refCanvas(), x + r.x * z, y + r.y * z, r.w * z, r.h * z); ctx.globalAlpha = 1; }
+  const onions = onion.on && S.frames.length > 1;
+  if (onions && !onion.front) put(onionCanvas(), 1);
   put(flats[f].c, 1);
+  if (onions && onion.front) put(onionCanvas(), 1);
   ctx.restore();
   if (grid && z >= 6) {
     ctx.strokeStyle = "#0003"; ctx.lineWidth = 1; ctx.beginPath();
@@ -155,6 +162,66 @@ function render() {
     ctx.strokeStyle = "#0008"; ctx.strokeRect(x + (hover.x - k) * z, y + (hover.y - k) * z, s * z, s * z);
   }
 }
+// onion layers: earlier frames in red, later ones in blue, fainter with distance
+function onionCanvas() {
+  if (ghost) return ghost;
+  const { w, h, loop } = S.doc, c = el("canvas", { width: w, height: h }), one = el("canvas", { width: w, height: h }), x = c.getContext("2d"), o = one.getContext("2d");
+  for (const [i, d] of px.onionFrames(f, S.frames.length, onion.before, onion.after, loop)) {
+    o.globalCompositeOperation = "copy"; o.globalAlpha = 1; o.drawImage(flats[i].c, 0, 0);
+    if (onion.tint) { o.globalCompositeOperation = "source-atop"; o.globalAlpha = .65; o.fillStyle = d < 0 ? "#ff3b30" : "#0a84ff"; o.fillRect(0, 0, w, h); }
+    x.globalAlpha = onion.alpha / Math.abs(d); x.drawImage(one, 0, 0);
+  }
+  return ghost = c;
+}
+function drawOnion() {
+  const box = $("onion");
+  box.hidden = S.doc.kind !== "anim" || S.frames.length < 2;
+  $("onionon").textContent = onion.on ? "On" : "Off"; $("onionon").setAttribute("aria-pressed", onion.on);
+  for (const b of box.querySelectorAll("[data-o]")) {
+    const k = b.dataset.o; b.disabled = !onion.on;
+    if (k === "before" || k === "after") b.textContent = `${k === "before" ? "Before" : "After"}: ${onion[k]}`; else b.setAttribute("aria-pressed", onion[k]);
+  }
+  box.querySelector("input").value = onion.alpha * 100;
+}
+function setOnion(change) { Object.assign(onion, change); ghost = null; db.put("kv", "onion", { ...onion }); drawOnion(); paint(); }
+$("onionon").onclick = () => setOnion({ on: !onion.on });
+$("onion").addEventListener("click", (e) => { const k = e.target.dataset.o; if (k) setOnion({ [k]: typeof onion[k] === "number" ? (onion[k] + 1) % 4 : !onion[k] }); });
+$("onion").querySelector("input").oninput = (e) => setOnion({ alpha: e.target.value / 100 });
+
+// reference: another sprite under the drawing. It is never part of the picture.
+// S.ref: { key, id, w, h, frames: [pixels], alpha, actual }
+function refCanvas() {
+  const r = S.ref, i = f % r.frames.length;
+  if (r.shown !== i) {
+    r.c ??= el("canvas", { width: r.w, height: r.h });
+    r.c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(r.frames[i].buffer), r.w, r.h), 0, 0); r.shown = i;
+  }
+  return r.c;
+}
+function refRect() {
+  const { w, h } = S.doc, r = S.ref, k = r.actual ? 1 : Math.min(w / r.w, h / r.h);
+  return { x: Math.floor((w - r.w * k) / 2), y: Math.floor((h - r.h * k) / 2), w: r.w * k, h: r.h * k, k };
+}
+function refPixel(q) {
+  const r = refRect(), a = Math.floor((q.x + .5 - r.x) / r.k), b = Math.floor((q.y + .5 - r.y) / r.k);
+  return a >= 0 && b >= 0 && a < S.ref.w && b < S.ref.h ? S.ref.frames[f % S.ref.frames.length][b * S.ref.w + a] : 0;
+}
+function drawRef() {
+  const r = S.ref;
+  $("ref").hidden = !r; $("refpick").textContent = r ? "Change" : "Choose";
+  if (r) {
+    $("refname").textContent = r.id; $("ref").querySelector("input").value = r.alpha * 100;
+    $("reffit").hidden = r.w === S.doc.w && r.h === S.doc.h; $("reffit").textContent = r.actual ? "Actual size" : "Fitted";
+  }
+  paint();
+}
+const keepRef = () => S.saveRef(S.ref && { key: S.ref.key, alpha: S.ref.alpha, actual: S.ref.actual });
+$("refpick").onclick = async () => { const open = S, r = await S.chooseRef(); if (r && S === open) { S.ref = { alpha: S.ref?.alpha ?? .4, actual: false, ...r }; keepRef(); drawRef(); } };
+$("refoff").onclick = () => { S.ref = null; keepRef(); drawRef(); };
+$("reffit").onclick = () => { S.ref.actual = !S.ref.actual; keepRef(); drawRef(); };
+$("ref").querySelector("input").oninput = (e) => { S.ref.alpha = e.target.value / 100; paint(); };
+$("ref").querySelector("input").onchange = keepRef;
+
 function fit() {
   const { w, h } = S.doc, W = stage.clientWidth, H = stage.clientHeight, z = Math.min((W - 32) / w, (H - 32) / h);
   view.z = z >= 1 ? Math.floor(z) : z;
@@ -213,7 +280,7 @@ function begin(e, p) {
   flush();
   if (!S.doc.layers[l].visible && tool !== "pick") return toast("This layer is hidden. Show it to draw on it.");
   if (tool === "pick" || e.altKey) {
-    const c = q.x >= 0 && q.y >= 0 && q.x < w && q.y < h ? flats[f].p[q.y * w + q.x] : 0;
+    const c = q.x >= 0 && q.y >= 0 && q.x < w && q.y < h ? flats[f].p[q.y * w + q.x] || (S.ref?.alpha ? refPixel(q) : 0) : 0;
     if (c) { setColour(px.hexOf(c)); if (tool === "pick") setTool(before); }
     return;
   }
@@ -347,11 +414,27 @@ function setColour(c) {
   drawPalette();
 }
 function changePalette(list) { S.palette = list; S.savePalette(list); drawPalette(); }
+// Two shades darker and two lighter than the current colour. Tapping one moves the strip along.
+function drawShades() {
+  if (px.shade(base, step) !== colour) { base = colour; step = 0; }
+  $("shades").replaceChildren(...[-2, -1, 0, 1, 2].map((d) => {
+    const c = px.shade(base, step + d), b = el("button", { disabled: !c, title: c || "", attrs: { "aria-pressed": !d, "aria-label": !d ? `Current colour ${c}` : `${Math.abs(d)} ${d < 0 ? "darker" : "lighter"}` }, onclick: () => { step += d; setColour(c); } });
+    if (c) b.style.setProperty("--c", c);
+    return b;
+  }));
+}
+// A shade goes next to the colour it came from.
+function keepShade() {
+  const list = [...S.palette], i = list.indexOf(base);
+  list.splice(i < 0 ? list.length : step > 0 ? i + 1 : i, 0, colour); changePalette(list);
+}
 function drawPalette() {
+  drawShades();
   const add = el("input", { type: "color", value: colour, attrs: { "aria-label": "Add a colour" } });
   add.onchange = () => { const c = add.value.toLowerCase(); if (!S.palette.includes(c)) changePalette([...S.palette, c]); setColour(c); };
   $("palette").replaceChildren(...S.palette.map((c) => { const b = el("button", { title: c, attrs: { "aria-pressed": c === colour, "aria-label": `Colour ${c}` }, onclick: () => setColour(c) }); b.style.setProperty("--c", c); return b; }),
     el("label", {}, "Add", add),
+    ...(S.palette.includes(colour) ? [] : [el("button", { className: "less", textContent: "Keep shade", onclick: keepShade })]),
     ...(S.palette.includes(colour) && S.palette.length > 1 ? [el("button", { className: "less", textContent: "Remove", onclick: () => { const rest = S.palette.filter((c) => c !== colour); changePalette(rest); setColour(rest[0]); } })] : []));
 }
 
@@ -379,13 +462,13 @@ $("guide").querySelector("input").oninput = (e) => { guideAlpha = e.target.value
 
 // frames
 function drawTimeline() {
-  $("addlayer").disabled = !room(0, 1);
+  $("addlayer").disabled = !room(0, 1); drawOnion();
   const { doc, frames } = S, b = (textContent, onclick, props = {}) => el("button", { textContent, onclick, ...props });
   if (doc.kind !== "anim") {
     $("timeline").replaceChildren(b("Animate", async () => { const next = await S.animate(doc, flats[f].p.slice()); if (next) { const go = S; await close(); go.next(next); } }), el("span", { textContent: `${doc.w} × ${doc.h} still sprite. Animate makes a separate strip from it.` }));
     return;
   }
-  const go = (i) => { if (stroke) return; flush(); endSelection(); f = i; drawTimeline(); paint(); };
+  const go = (i) => { if (stroke) return; flush(); endSelection(); f = i; ghost = null; drawTimeline(); paint(); };
   $("timeline").replaceChildren(
     b(playing ? "Pause" : "Play", () => { playing = !playing; drawTimeline(); }),
     ...frames.map((_, i) => { const k = Math.min(1, 160 / Math.max(doc.w, doc.h)), c = el("canvas", { width: Math.ceil(doc.w * k), height: Math.ceil(doc.h * k) }); small(c, i); return el("button", { className: "frame", attrs: { "aria-pressed": i === f, "aria-label": `Frame ${i + 1}` }, onclick: () => go(i) }, c); }),
@@ -395,8 +478,7 @@ function drawTimeline() {
     b("→", () => reshape(() => { S.frames.splice(f + 1, 0, S.frames.splice(f, 1)[0]); f++; }), { disabled: f === frames.length - 1, ariaLabel: "Move frame right" }),
     b("Delete", () => reshape(() => { S.frames.splice(f, 1); f = Math.max(0, f - 1); }), { disabled: frames.length < 2 }),
     el("label", {}, "Speed", el("input", { type: "number", id: "fps", min: 1, max: 60, value: doc.fps, inputMode: "numeric", onchange: (e) => { doc.fps = Math.max(1, Math.min(60, Math.round(+e.target.value) || 8)); e.target.value = doc.fps; touch(); } }), "fps"),
-    b("Loop", (e) => { doc.loop = !doc.loop; e.target.setAttribute("aria-pressed", doc.loop); touch(); }, { attrs: { "aria-pressed": doc.loop } }),
-    b("Onion skin", (e) => { onion = !onion; e.target.setAttribute("aria-pressed", onion); paint(); }, { attrs: { "aria-pressed": onion } }));
+    b("Loop", (e) => { doc.loop = !doc.loop; e.target.setAttribute("aria-pressed", doc.loop); ghost = null; paint(); touch(); }, { attrs: { "aria-pressed": doc.loop } }));
 }
 
 // top bar

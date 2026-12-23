@@ -2,7 +2,7 @@
 import * as db from "./store.js";
 import { sync } from "./sync.js";
 import { decode, fromB64 } from "./png.js";
-import { MAX_SIDE } from "./core.js";
+import { MAX_SIDE, flatten, unsheet } from "./core.js";
 import { $, el, toast, ask, field, para } from "./ui.js";
 import { openEditor, saveNow } from "./editor.js";
 
@@ -60,18 +60,47 @@ async function edit(id, fresh) {
       const img = await decode(fromB64(s.seed));
       // hard edges only: a half-transparent pixel becomes solid or empty
       for (let i = 0; i < img.px.length; i++) img.px[i] = img.px[i] >>> 31 ? (img.px[i] | 0xff000000) >>> 0 : 0;
-      const { unsheet } = await import("./core.js");
       frames = unsheet(img.px, s.w, s.h, s.frames || 1, 1);
     } else frames = fresh?.pixels || Array.from({ length: s.frames || 1 }, () => [new Uint32Array(s.w * s.h)]);
   }
   const g = packs.find((p) => p.slug === slug)?.sprites.find((s) => s.id === doc.guideId)?.guide;
+  const saved = (await db.get("kv", "refs") || {})[key], ref = saved && await reference(saved.key).catch(() => null);
   $("gallery").hidden = true;
-  await openEditor({ doc, frames, guide: g ? "data:image/png;base64," + g : "", palette: await palette(), isNew: !!fresh,
+  await openEditor({ doc, ref: ref && { ...saved, ...ref }, chooseRef: () => chooseRef(key),
+    saveRef: async (r) => { const all = await db.get("kv", "refs") || {}; if (r) all[key] = r; else delete all[key]; await db.put("kv", "refs", all); },
+    frames, guide: g ? "data:image/png;base64," + g : "", palette: await palette(), isNew: !!fresh,
     savePalette: async (colours) => { const all = await db.get("kv", "palettes") || {}; all[doc.slug] = { ...all[doc.slug], colours, dirty: true }; await db.put("kv", "palettes", all); },
     animate, remove, next: (s) => edit(s.id, s), close: async () => { $("gallery").hidden = false; await draw(); } });
 }
 
 const taken = (id) => docs.has(`${slug}/${id}`) || packs.find((p) => p.slug === slug)?.sprites.some((s) => s.id === id);
+
+// Another sprite to draw over: its flattened frames, or null if it is gone.
+async function reference(key) {
+  const d = docs.get(key), frames = d && await db.get("pixels", key);
+  if (frames) return { key, id: d.id, w: d.w, h: d.h, frames: frames.map((c) => flatten(c, d.layers, d.w, d.h)) };
+  const cut = key.indexOf("/"), s = packs.find((p) => p.slug === key.slice(0, cut))?.sprites.find((q) => q.id === key.slice(cut + 1));
+  if (!s?.seed) return null;
+  const img = await decode(fromB64(s.seed));
+  return { key, id: s.id, w: s.w, h: s.h, frames: unsheet(img.px, s.w, s.h, s.frames || 1, 1).map((c) => c[0]) };
+}
+async function chooseRef(self) {
+  await load();
+  let chosen = "";
+  const grid = el("div", { id: "refs" }), game = el("select", { attrs: { "aria-label": "Game" } }, ...packs.map((p) => el("option", { value: p.slug, textContent: p.name })));
+  const find = el("input", { type: "search", placeholder: "Find a sprite", autocomplete: "off", autocapitalize: "none", attrs: { "aria-label": "Find a sprite" } });
+  const fill = () => {
+    const items = new Map((packs.find((p) => p.slug === game.value)?.sprites || []).filter((s) => s.seed).map((s) => [s.id, "data:image/png;base64," + s.seed]));
+    for (const d of docs.values()) if (d.slug === game.value && d.thumb) items.set(d.id, d.thumb);
+    items.delete(self.startsWith(game.value + "/") ? self.slice(game.value.length + 1) : "");
+    const ids = [...items.keys()].filter((id) => id.includes(find.value.trim().toLowerCase())).sort();
+    grid.replaceChildren(...ids.map((id) => el("button", { type: "button", onclick: () => { chosen = `${game.value}/${id}`; $("dialog").close(); } }, el("img", { src: items.get(id), alt: "", loading: "lazy" }), id)));
+    if (!ids.length) grid.append(para("No drawn sprites here."));
+  };
+  game.value = slug; game.onchange = fill; find.oninput = fill; fill();
+  await ask("Draw over another sprite", [el("div", { className: "two" }, game, find), grid], [["Cancel", ""]]);
+  return chosen ? reference(chosen) : null;
+}
 
 // A new animation that starts from one picture: <id>_<animation>.
 async function animate(doc, pixels) {

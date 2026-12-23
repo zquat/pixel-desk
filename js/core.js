@@ -4,6 +4,36 @@
 export const colour = (hex) => { const n = parseInt(hex.slice(1), 16); return ((255 << 24) | ((n & 255) << 16) | (n & 0xff00) | (n >> 16)) >>> 0; };
 export const hexOf = (c) => "#" + [c & 255, (c >> 8) & 255, (c >> 16) & 255].map((v) => v.toString(16).padStart(2, "0")).join("");
 
+// The same colour `steps` shades lighter (or darker, below 0), or null past white or black.
+// Works in OKLab, so each step looks equally big and the hue stays put.
+export function shade(hex, steps) {
+  if (!steps) return hex;
+  const lin = (v) => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4, n = parseInt(hex.slice(1), 16);
+  const r = lin(n >> 16), g = lin(n >> 8 & 255), b = lin(n & 255);
+  const l = Math.cbrt(.4122214708 * r + .5363325363 * g + .0514459929 * b), m = Math.cbrt(.2119034982 * r + .6806995451 * g + .1073969566 * b), s = Math.cbrt(.0883024619 * r + .2817188376 * g + .6299787005 * b);
+  const L = .2104542553 * l + .793617785 * m - .0040720468 * s + steps * .06, A = 1.9779984951 * l - 2.428592205 * m + .4505937099 * s, B = .0259040371 * l + .7827717662 * m - .808675766 * s;
+  if (L < -.03 || L > 1.03) return null;
+  const rgb = (k) => {
+    const y = Math.max(0, Math.min(1, L)), p = (y + .3963377774 * A * k + .2158037573 * B * k) ** 3, q = (y - .1055613458 * A * k - .0638541728 * B * k) ** 3, t = (y - .0894841775 * A * k - 1.291485548 * B * k) ** 3;
+    return [4.0767416621 * p - 3.3077115913 * q + .2309699292 * t, -1.2684380046 * p + 2.6097574011 * q - .3413193965 * t, -.0041960863 * p - .7034186147 * q + 1.707614701 * t];
+  };
+  // Less colourful until a screen can show it.
+  let k = 1;
+  if (rgb(1).some((v) => v < -1e-3 || v > 1.001)) for (let lo = 0, hi = 1, i = 0; i < 12; i++) { k = (lo + hi) / 2; if (rgb(k).some((v) => v < -1e-3 || v > 1.001)) hi = k; else lo = k; }
+  return "#" + rgb(k).map((v) => { v = Math.max(0, Math.min(1, v)); return Math.round(255 * (v <= .0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - .055)).toString(16).padStart(2, "0"); }).join("");
+}
+
+// Which frames the onion layers show, farthest first: [index, distance], distance < 0 is earlier.
+export function onionFrames(f, n, before, after, loop) {
+  const out = new Map();
+  for (let d = 1; d <= 3; d++) for (const k of [-d, d]) {
+    if (d > (k < 0 ? before : after)) continue;
+    const i = loop ? ((f + k) % n + n) % n : f + k;
+    if (i >= 0 && i < n && i !== f && !out.has(i)) out.set(i, k);
+  }
+  return [...out].reverse();
+}
+
 const discs = new Map();
 // Offsets [dx, dy, ...] of a round hard-edged brush `size` pixels wide.
 export function disc(size) {

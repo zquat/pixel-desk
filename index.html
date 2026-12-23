@@ -55,9 +55,16 @@
   </section>
   <aside>
     <section id="preview"><canvas width="1" height="1"></canvas></section>
-    <section><h2>Colours</h2><div id="palette"></div></section>
+    <section><h2>Colours</h2><div id="shades" role="group" aria-label="Shades, dark to light"></div><div id="palette"></div></section>
     <section><h2>Layers <button id="addlayer">Add</button></h2><div id="layers"></div>
       <label id="guide">Guide <input type="range" min="0" max="100" aria-label="Guide strength"></label></section>
+    <section><h2>Reference <button id="refpick">Choose</button></h2>
+      <div id="ref" hidden><p id="refname"></p><label>Strength <input type="range" min="0" max="100" aria-label="Reference strength"></label>
+        <div class="ops"><button id="reffit"></button><button id="refoff">Remove</button></div></div></section>
+    <section id="onion" hidden><h2>Onion layers <button id="onionon" aria-pressed="true">On</button></h2>
+      <div class="ops"><button data-o="before"></button><button data-o="after"></button></div>
+      <div class="ops"><button data-o="tint">Tint</button><button data-o="front">In front</button></div>
+      <label>Strength <input type="range" min="5" max="100" aria-label="Onion strength"></label></section>
   </aside>
   <footer id="timeline"></footer>
 </main>

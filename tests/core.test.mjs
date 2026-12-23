@@ -25,3 +25,19 @@ test("changed area is exact", () => {
   b[2 * 10 + 3] = 1; b[6 * 10 + 7] = 1; assert.deepEqual(px.changed(a, b, 10, 8), { x: 3, y: 2, w: 5, h: 5 });
 });
 test("size limits", () => { assert.ok(px.fits(960, 540, 1, 6)); assert.ok(px.fits(1024, 1024, 8, 1)); assert.ok(!px.fits(1024, 1024, 32, 1)); assert.ok(px.fits(128, 128, 32, 6)); });
+test("shades", () => {
+  for (const c of ["#ff7f00", "#000000", "#7f7f7f", "#3050a0"]) {
+    assert.equal(px.shade(c, 0), c);
+    const lum = (h) => { const [r, g, b] = h.slice(1).match(/../g).map((v) => parseInt(v, 16)); return .3 * r + .59 * g + .11 * b; };
+    let last = -1;
+    for (let n = -20; n <= 20; n++) { const s = px.shade(c, n); if (s) { assert.match(s, /^#[0-9a-f]{6}$/); assert.ok(lum(s) >= last, `${c} ${n}`); last = lum(s); } }
+  }
+  const [r, g, b] = px.shade("#7f7f7f", 2).slice(1).match(/../g); assert.ok(r === g && g === b);
+  assert.equal(px.shade("#ffffff", 1), null); assert.equal(px.shade("#000000", -1), null);
+});
+test("onion frames", () => {
+  assert.deepEqual(px.onionFrames(0, 4, 1, 1, false), [[1, 1]]);
+  assert.deepEqual(px.onionFrames(0, 4, 1, 1, true), [[1, 1], [3, -1]]);
+  assert.deepEqual(px.onionFrames(2, 6, 2, 1, false), [[0, -2], [3, 1], [1, -1]]);
+  assert.deepEqual(px.onionFrames(0, 2, 3, 3, true), [[1, -1]]);
+});

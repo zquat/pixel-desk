@@ -68,7 +68,17 @@ h2 button { min-height: 36px; font-weight: 400; }
 .layer [aria-pressed=false] { color: var(--dim); }
 .ops { display: flex; gap: 4px; margin: 6px 0; }
 .ops button { flex: 1; padding: 0 4px; font-size: 13px; }
-#guide { display: block; font-size: 14px; margin-top: 10px; }
+#guide, #ref label, #onion label { display: block; font-size: 14px; margin-top: 10px; }
+#refname { margin: 0; color: var(--dim); overflow-wrap: anywhere; }
+#shades { display: grid; grid-template-columns: repeat(5, 1fr); margin-bottom: 10px; }
+#shades button { min-height: 44px; padding: 0; border-radius: 0; background: var(--c); }
+#shades button:first-child { border-radius: 6px 0 0 6px; }
+#shades button:last-child { border-radius: 0 6px 6px 0; }
+#shades [aria-pressed=true] { outline: 3px solid var(--on); outline-offset: -1px; position: relative; border-radius: 4px; }
+#shades :disabled { background: none; opacity: 1; }
+#refs { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; max-height: 46vh; overflow-y: auto; margin-top: 10px; }
+#refs button { height: auto; padding: 6px; font-size: 13px; overflow-wrap: anywhere; }
+#refs img { display: block; width: 100%; height: 80px; object-fit: contain; image-rendering: pixelated; background: var(--stage); border-radius: 5px; margin-bottom: 5px; }
 #timeline { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; padding: 6px 10px; overflow-x: auto; }
 #timeline > * { flex: none; }
 #timeline .frame { width: 60px; height: 60px; padding: 3px; background: var(--stage); position: relative; }
