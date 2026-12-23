@@ -5,6 +5,9 @@ import { decode, fromB64 } from "./png.js";
 import { $, el, toast, ask, field, para } from "./ui.js";
 import { openEditor, saveNow } from "./editor.js";
 
+// Offline use needs a secure address.
+if (location.protocol === "http:" && !["localhost", "127.0.0.1"].includes(location.hostname)) location.protocol = "https:";
+
 const START = ["#000000", "#ffffff", "#7f7f7f", "#ff0000", "#ff7f00", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#7f00ff", "#ff00ff", "#7f3f00"];
 const ID = /^[a-z0-9]+(_[a-z0-9]+)*$/;
 const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;

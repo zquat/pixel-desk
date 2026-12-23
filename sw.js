@@ -1,10 +1,18 @@
 // Keeps the whole app on the device so it opens without a connection.
 // Raise VERSION with every release: the new files are fetched as one set.
-const VERSION = "1";
+const VERSION = "2";
 const CACHE = "pixel-desk-" + VERSION;
 const FILES = ["./", "style.css", "manifest.webmanifest", "js/app.js", "js/core.js", "js/png.js", "js/store.js", "js/sync.js", "js/editor.js", "js/ui.js", "icons/icon-180.png", "icons/icon-512.png"];
 
-addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: "reload" }))))));
+// ?v= gets past any cache between here and the server, so versions never mix.
+addEventListener("install", (e) => e.waitUntil((async () => {
+  const c = await caches.open(CACHE);
+  await Promise.all(FILES.map(async (f) => {
+    const r = await fetch(`${f}?v=${VERSION}`, { cache: "reload" });
+    if (!r.ok) throw new Error(f);
+    await c.put(f, r);
+  }));
+})()));
 addEventListener("activate", (e) => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k.startsWith("pixel-desk-") && k !== CACHE) await caches.delete(k);
   await clients.claim();
