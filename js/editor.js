@@ -5,7 +5,7 @@ import { thumbOf } from "./sync.js";
 import * as px from "./core.js";
 import { $, el, toast, ask, para } from "./ui.js";
 
-const UNDO_BYTES = 48e6;
+const UNDO_BYTES = 96e6;
 const canvas = $("canvas"), ctx = canvas.getContext("2d"), stage = $("stage");
 const TIPS = { brush: 5, eraser: 9 };
 let S = null;            // the open sprite: doc, frames, guide image, palette, callbacks
@@ -14,7 +14,8 @@ let tool = "brush", before = "brush", colour = "#000000", sizes = { ...TIPS };
 let view = { x: 0, y: 0, z: 4 }, undo = [], redo = [], clip = null, sel = null;
 let mirror = false, grid = false, onion = true, playing = true, guideAlpha = .35, finger = false;
 let dirtyView = false, saveTimer = 0, saving = Promise.resolve(), changed = false;
-const flats = [];        // per frame: { image: ImageData, c: canvas }
+const flats = [];        // per frame: { c: canvas, x: its context, p: pixels }
+let stale = false;       // the current frame changed and is redrawn at the next screen update
 
 export const isOpen = () => !!S;
 const cel = () => S.frames[f][l];
@@ -65,7 +66,12 @@ function remember(entry) {
   let bytes = 0;
   for (let i = undo.length - 1; i >= 0; i--) if ((bytes += undo[i].old?.byteLength || 4096) > UNDO_BYTES) { undo.splice(0, i + 1); break; }
 }
-const rememberCel = (old = cel().slice()) => remember({ f, l, target: cel(), old });
+const rememberCel = () => remember({ f, l, target: cel(), old: cel().slice() });
+// After a change: keep only the part that differs, so large sprites get many steps too.
+function rememberChange(old) {
+  const { w, h } = S.doc, rect = px.changed(old, cel(), w, h);
+  if (rect) remember({ f, l, target: cel(), rect, old: px.crop(old, w, rect) });
+}
 const shape = () => ({ shape: { layers: structuredClone(S.doc.layers), frames: S.frames.map((c) => [...c]) }, f, l });
 function swap(from, to) {
   const e = from.pop();
@@ -75,8 +81,9 @@ function swap(from, to) {
     to.push(shape());
     S.doc.layers = e.shape.layers; S.frames = e.shape.frames;
   } else {
-    to.push({ ...e, old: e.target.slice() });
-    e.target.set(e.old);
+    const { w, h } = S.doc, r = e.rect || { x: 0, y: 0, w, h };
+    to.push({ ...e, old: px.crop(e.target, w, r) });
+    px.blit(e.target, w, h, e.old, r.w, r.h, r.x, r.y);
   }
   f = Math.min(e.f, S.frames.length - 1); l = Math.min(e.l, S.doc.layers.length - 1);
   refreshAll(); touch();
@@ -86,26 +93,31 @@ function swap(from, to) {
 function flat(i) {
   const { w, h } = S.doc;
   flats[i] ??= (() => { const c = el("canvas", { width: w, height: h }); return { c, x: c.getContext("2d") }; })();
-  const p = px.flatten(S.frames[i], S.doc.layers, w, h);
+  const p = px.flatten(S.frames[i], S.doc.layers, w, h, flats[i].p);
   flats[i].x.putImageData(new ImageData(new Uint8ClampedArray(p.buffer), w, h), 0, 0);
   flats[i].p = p;
 }
 function refreshAll() {
-  flats.length = 0;
+  flats.length = 0; stale = false;
   S.frames.forEach((_, i) => flat(i));
   $("undo").disabled = !undo.length; $("redo").disabled = !redo.length;
   drawPalette(); drawLayers(); drawTimeline(); paint();
 }
 function refreshCel() {
-  flat(f); paint();
+  stale = false; flat(f); paint();
   $("undo").disabled = !undo.length; $("redo").disabled = !redo.length;
   const t = $("timeline").querySelectorAll(".frame canvas")[f];
-  if (t) { const x = t.getContext("2d"); x.clearRect(0, 0, t.width, t.height); x.drawImage(flats[f].c, 0, 0); }
+  if (t) small(t, f);
 }
+// The pencil reports up to 240 times a second: redraw once per screen update.
+const later = () => { stale = true; };
+const flush = () => { if (stale) refreshCel(); };
+function small(c, i) { const x = c.getContext("2d"); x.clearRect(0, 0, c.width, c.height); x.drawImage(flats[i].c, 0, 0, c.width, c.height); }
 const paint = () => { dirtyView = true; };
 
 function loop(now) {
   if (!S) return;
+  flush();
   if (dirtyView) { dirtyView = false; render(); }
   const p = $("preview").firstElementChild, n = S.frames.length, step = Math.floor(now / 1000 * S.doc.fps);
   const i = !playing ? f : S.doc.loop ? step % n : Math.min(step % (n + 4), n - 1);
@@ -123,7 +135,7 @@ function render() {
   ctx.fillStyle = "#c9cace"; ctx.fillRect(x, y, w * z, h * z);
   ctx.fillStyle = "#bcbdc2";
   for (let b = Math.max(0, Math.floor(-y / 16)); b * 16 < Math.min(h * z, H - y); b++) for (let a = Math.max(0, Math.floor(-x / 16)); a * 16 < Math.min(w * z, W - x); a++) if (a + b & 1) ctx.fillRect(x + a * 16, y + b * 16, 16, 16);
-  ctx.imageSmoothingEnabled = false;
+  ctx.imageSmoothingEnabled = z < 1;
   const put = (img, alpha) => { ctx.globalAlpha = alpha; ctx.drawImage(img, x, y, w * z, h * z); ctx.globalAlpha = 1; };
   if (S.guideImg) put(S.guideImg, guideAlpha);
   if (onion && S.frames.length > 1) { if (f) put(flats[f - 1].c, .3); if (f < S.frames.length - 1) put(flats[f + 1].c, .15); }
@@ -150,7 +162,7 @@ function fit() {
   paint();
 }
 function zoomAt(x, y, z) {
-  z = Math.max(.5, Math.min(64, z));
+  z = Math.max(.25, Math.min(64, z));
   view.x = x - (x - view.x) * z / view.z; view.y = y - (y - view.y) * z / view.z; view.z = z; paint();
 }
 
@@ -168,7 +180,7 @@ function drop() {
   const { w, h } = S.doc;
   cel().set(sel.base);
   px.blit(cel(), w, h, sel.piece, sel.w, sel.h, sel.x, sel.y, true);
-  refreshCel(); touch();
+  later(); touch();
 }
 function endSelection() { sel = null; $("selbar").hidden = true; if (S) paint(); }
 function paste() {
@@ -198,6 +210,7 @@ let gesture = null;
 
 function begin(e, p) {
   const { w, h } = S.doc, q = toPx(p);
+  flush();
   if (!S.doc.layers[l].visible && tool !== "pick") return toast("This layer is hidden. Show it to draw on it.");
   if (tool === "pick" || e.altKey) {
     const c = q.x >= 0 && q.y >= 0 && q.x < w && q.y < h ? flats[f].p[q.y * w + q.x] : 0;
@@ -206,7 +219,7 @@ function begin(e, p) {
   }
   if (tool === "fill") {
     if (q.x < 0 || q.y < 0 || q.x >= w || q.y >= h) return;
-    rememberCel(); px.fill(cel(), flats[f].p, w, h, q.x, q.y, px.colour(colour));
+    const old = cel().slice(); px.fill(cel(), flats[f].p, w, h, q.x, q.y, px.colour(colour)); rememberChange(old);
     refreshCel(); touch(); return;
   }
   if (tool === "select") {
@@ -220,7 +233,7 @@ function begin(e, p) {
 function dab(q) {
   const { w, h } = S.doc;
   px.line(cel(), w, h, stroke.last.x, stroke.last.y, q.x, q.y, size(), stroke.c, mirror);
-  stroke.last = q; refreshCel();
+  stroke.last = q; later();
 }
 function extend(e) {
   const q = toPx(at(e)), { w, h } = S.doc;
@@ -238,7 +251,7 @@ function extend(e) {
 }
 function finish(cancel) {
   if (!stroke) return;
-  if (stroke.old) { if (cancel) cel().set(stroke.old); else { rememberCel(stroke.old); touch(); } refreshCel(); }
+  if (stroke.old) { if (cancel) cel().set(stroke.old); else { rememberChange(stroke.old); touch(); } refreshCel(); }
   stroke = null;
 }
 
@@ -323,7 +336,7 @@ function setTool(t) {
   setSize(size()); paint();
 }
 function setSize(n) {
-  if (sizes[tool]) sizes[tool] = Math.max(1, Math.min(24, n));
+  if (sizes[tool]) sizes[tool] = Math.max(1, Math.min(64, n));
   $("size").querySelector("input").value = size(); $("size").querySelector("output").textContent = size(); paint();
 }
 $("tools").onclick = (e) => { const t = e.target.closest("[data-tool]")?.dataset.tool; if (t) setTool(t); };
@@ -346,16 +359,17 @@ function drawPalette() {
 function drawLayers() {
   const { layers } = S.doc;
   $("layers").replaceChildren(...layers.map((y, i) => el("div", { className: "layer" },
-    el("button", { textContent: y.visible ? "Hide" : "Show", attrs: { "aria-label": `${y.visible ? "Hide" : "Show"} ${y.name}` }, onclick: () => { remember(shape()); y.visible = !y.visible; refreshAll(); touch(); } }),
-    el("button", { textContent: y.name, attrs: { "aria-pressed": i === l }, onclick: () => { endSelection(); l = i; drawLayers(); } }))).reverse());
+    el("button", { textContent: y.visible ? "Hide" : "Show", attrs: { "aria-label": `${y.visible ? "Hide" : "Show"} ${y.name}` }, onclick: () => { if (stroke) return; remember(shape()); y.visible = !y.visible; refreshAll(); touch(); } }),
+    el("button", { textContent: y.name, attrs: { "aria-pressed": i === l }, onclick: () => { if (stroke) return; endSelection(); l = i; drawLayers(); } }))).reverse());
   const move = (d) => reshape(() => { for (const list of [layers, ...S.frames]) list.splice(l + d, 0, list.splice(l, 1)[0]); l += d; });
   if (layers.length > 1) $("layers").append(el("div", { className: "ops" },
     el("button", { textContent: "Up", disabled: l === layers.length - 1, onclick: () => move(1) }), el("button", { textContent: "Down", disabled: !l, onclick: () => move(-1) }),
     el("button", { textContent: "Delete", onclick: () => reshape(() => { for (const list of [layers, ...S.frames]) list.splice(l, 1); l = Math.max(0, l - 1); }) })));
-  $("addlayer").disabled = layers.length >= 6;
+  $("addlayer").disabled = !room(0, 1);
   $("guide").hidden = !S.guide; $("guide").querySelector("input").value = guideAlpha * 100;
 }
-function reshape(work) { endSelection(); remember(shape()); work(); refreshAll(); touch(); }
+const room = (frames, layers) => px.fits(S.doc.w, S.doc.h, S.frames.length + frames, S.doc.layers.length + layers);
+function reshape(work) { if (stroke) return; endSelection(); remember(shape()); work(); refreshAll(); touch(); }
 const blank = () => new Uint32Array(S.doc.w * S.doc.h);
 $("addlayer").onclick = () => reshape(() => {
   const n = Math.max(0, ...S.doc.layers.map((y) => +y.name.split(" ")[1] || 0)) + 1;
@@ -365,17 +379,18 @@ $("guide").querySelector("input").oninput = (e) => { guideAlpha = e.target.value
 
 // frames
 function drawTimeline() {
+  $("addlayer").disabled = !room(0, 1);
   const { doc, frames } = S, b = (textContent, onclick, props = {}) => el("button", { textContent, onclick, ...props });
   if (doc.kind !== "anim") {
     $("timeline").replaceChildren(b("Animate", async () => { const next = await S.animate(doc, flats[f].p.slice()); if (next) { const go = S; await close(); go.next(next); } }), el("span", { textContent: `${doc.w} × ${doc.h} still sprite. Animate makes a separate strip from it.` }));
     return;
   }
-  const go = (i) => { endSelection(); f = i; drawTimeline(); paint(); };
+  const go = (i) => { if (stroke) return; flush(); endSelection(); f = i; drawTimeline(); paint(); };
   $("timeline").replaceChildren(
     b(playing ? "Pause" : "Play", () => { playing = !playing; drawTimeline(); }),
-    ...frames.map((_, i) => { const c = el("canvas", { width: doc.w, height: doc.h }); c.getContext("2d").drawImage(flats[i].c, 0, 0); return el("button", { className: "frame", attrs: { "aria-pressed": i === f, "aria-label": `Frame ${i + 1}` }, onclick: () => go(i) }, c); }),
-    b("Copy frame", () => reshape(() => { S.frames.splice(f + 1, 0, S.frames[f].map((p) => p.slice())); f++; }), { disabled: frames.length >= 32 }),
-    b("New frame", () => reshape(() => { S.frames.splice(f + 1, 0, doc.layers.map(blank)); f++; }), { disabled: frames.length >= 32 }),
+    ...frames.map((_, i) => { const k = Math.min(1, 160 / Math.max(doc.w, doc.h)), c = el("canvas", { width: Math.ceil(doc.w * k), height: Math.ceil(doc.h * k) }); small(c, i); return el("button", { className: "frame", attrs: { "aria-pressed": i === f, "aria-label": `Frame ${i + 1}` }, onclick: () => go(i) }, c); }),
+    b("Copy frame", () => reshape(() => { S.frames.splice(f + 1, 0, S.frames[f].map((p) => p.slice())); f++; }), { disabled: !room(1, 0) }),
+    b("New frame", () => reshape(() => { S.frames.splice(f + 1, 0, doc.layers.map(blank)); f++; }), { disabled: !room(1, 0) }),
     b("←", () => reshape(() => { S.frames.splice(f - 1, 0, S.frames.splice(f, 1)[0]); f--; }), { disabled: !f, ariaLabel: "Move frame left" }),
     b("→", () => reshape(() => { S.frames.splice(f + 1, 0, S.frames.splice(f, 1)[0]); f++; }), { disabled: f === frames.length - 1, ariaLabel: "Move frame right" }),
     b("Delete", () => reshape(() => { S.frames.splice(f, 1); f = Math.max(0, f - 1); }), { disabled: frames.length < 2 }),
@@ -392,6 +407,7 @@ $("fit").onclick = fit;
 $("mirror").onclick = () => { mirror = !mirror; $("mirror").setAttribute("aria-pressed", mirror); paint(); };
 $("grid").onclick = () => { grid = !grid; $("grid").setAttribute("aria-pressed", grid); paint(); if (grid && view.z < 6) toast("The grid shows when you zoom in."); };
 $("more").onclick = async () => {
+  flush();
   const { doc } = S, pick = (label, v, off) => el("button", { type: "button", textContent: label, disabled: !!off, onclick: () => { chosen = v; $("dialog").close(); } });
   let chosen = "";
   await ask(doc.id, [para(`${doc.w} × ${doc.h}, ${S.frames.length} frame${S.frames.length > 1 ? "s" : ""}. Two-finger tap: undo. Three-finger tap: redo.`),

@@ -53,9 +53,25 @@ export function fill(px, ref, w, h, x, y, c) {
   }
 }
 
-// Stack a frame's visible layers, bottom first.
-export function flatten(cels, layers, w, h) {
-  const out = new Uint32Array(w * h);
+// The largest sprite side, and what still fits in a tablet's memory and in one texture.
+export const MAX_SIDE = 1024;
+export const fits = (w, h, frames, layers) => frames <= 32 && layers <= 6 && w * frames <= 16384 && w * h * frames * (layers + 2) <= 32e6;
+
+// The smallest area where two buffers differ, or null.
+export function changed(a, b, w, h) {
+  let x0 = w, x1 = -1, y0 = h, y1 = -1;
+  for (let y = 0, p = 0; y < h; y++) for (let x = 0; x < w; x++, p++) if (a[p] !== b[p]) {
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+    y1 = y;
+  }
+  return y1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+
+// Stack a frame's visible layers, bottom first. `out` can be a buffer to reuse.
+export function flatten(cels, layers, w, h, out = new Uint32Array(w * h)) {
+  out.fill(0);
   cels.forEach((px, i) => { if (layers[i].visible) for (let p = 0; p < out.length; p++) if (px[p] >>> 24) out[p] = px[p]; });
   return out;
 }

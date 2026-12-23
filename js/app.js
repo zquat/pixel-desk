@@ -2,6 +2,7 @@
 import * as db from "./store.js";
 import { sync } from "./sync.js";
 import { decode, fromB64 } from "./png.js";
+import { MAX_SIDE } from "./core.js";
 import { $, el, toast, ask, field, para } from "./ui.js";
 import { openEditor, saveNow } from "./editor.js";
 
@@ -98,7 +99,7 @@ $("new").onclick = async () => {
     const id = f.id.value.trim(), w = +f.w.value, h = +f.h.value;
     if (!ID.test(id)) return "Name: use small letters, numbers and _ only.";
     if (taken(id)) return "There is already a sprite with that name.";
-    if (![w, h].every((n) => Number.isInteger(n) && n > 0 && n <= 512)) return "Width and height go from 1 to 512.";
+    if (![w, h].every((n) => Number.isInteger(n) && n > 0 && n <= MAX_SIDE)) return `Width and height go from 1 to ${MAX_SIDE}.`;
     if (f.anim.checked && w !== h) return "Animated sprites need square frames: use the same width and height.";
   });
   if (r.value) edit(r.form.id.value.trim(), { w: +r.form.w.value, h: +r.form.h.value, kind: r.form.anim.checked ? "anim" : "still" });

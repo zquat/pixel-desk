@@ -20,3 +20,8 @@ test("sheet and back", () => {
   const fr = [0, 1, 2].map((f) => [0, 1].map((l) => new Uint32Array(12).fill(f * 10 + l + 1)));
   assert.deepEqual(px.unsheet(px.sheet(fr, 4, 3), 4, 3, 3, 2), fr);
 });
+test("changed area is exact", () => {
+  const a = new Uint32Array(80), b = a.slice(); assert.equal(px.changed(a, b, 10, 8), null);
+  b[2 * 10 + 3] = 1; b[6 * 10 + 7] = 1; assert.deepEqual(px.changed(a, b, 10, 8), { x: 3, y: 2, w: 5, h: 5 });
+});
+test("size limits", () => { assert.ok(px.fits(960, 540, 1, 6)); assert.ok(px.fits(1024, 1024, 8, 1)); assert.ok(!px.fits(1024, 1024, 32, 1)); assert.ok(px.fits(128, 128, 32, 6)); });
