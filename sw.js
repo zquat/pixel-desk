@@ -1,6 +1,6 @@
 // Keeps the whole app on the device so it opens without a connection.
 // Raise VERSION with every release: the new files are fetched as one set.
-const VERSION = "2";
+const VERSION = "3";
 const CACHE = "pixel-desk-" + VERSION;
 const FILES = ["./", "style.css", "manifest.webmanifest", "js/app.js", "js/core.js", "js/png.js", "js/store.js", "js/sync.js", "js/editor.js", "js/ui.js", "icons/icon-180.png", "icons/icon-512.png"];
 

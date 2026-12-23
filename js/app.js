@@ -37,7 +37,8 @@ async function draw() {
   $("sprites").replaceChildren(...list.map(({ s, done }) => el("button", { className: (done ? "" : "todo ") + (s.dirty ? "unsent" : ""), onclick: () => edit(s.id) },
     el("span", { className: "pic" }, s.thumb || s.seed || s.guide ? el("img", { src: s.thumb || "data:image/png;base64," + (s.seed || s.guide), alt: "", loading: "lazy" }) : null),
     el("b", { textContent: s.id }),
-    el("small", { textContent: `${s.w} × ${s.h}${s.frames > 1 ? `, ${s.frames} frames` : ""}${s.dirty ? " · not sent" : done ? "" : " · to draw"}` }))));
+    el("small", { textContent: `${s.w} × ${s.h}${s.frames > 1 ? `, ${s.frames} frames` : ""}${s.dirty ? " · not sent" : done ? "" : " · to draw"}` }),
+    s.note ? el("small", { textContent: s.note }) : null)));
   if (!list.length) $("sprites").append(para(packs.length ? "No sprites match." : "No templates yet. Open Settings to connect your art repo, then tap Sync. Or tap New sprite to try the editor now."));
   $("new").disabled = busy; $("sync").disabled = busy;
 }
@@ -60,7 +61,7 @@ async function edit(id, fresh) {
       for (let i = 0; i < img.px.length; i++) img.px[i] = img.px[i] >>> 31 ? (img.px[i] | 0xff000000) >>> 0 : 0;
       const { unsheet } = await import("./core.js");
       frames = unsheet(img.px, s.w, s.h, s.frames || 1, 1);
-    } else frames = fresh?.pixels || [[new Uint32Array(s.w * s.h)]];
+    } else frames = fresh?.pixels || Array.from({ length: s.frames || 1 }, () => [new Uint32Array(s.w * s.h)]);
   }
   const g = packs.find((p) => p.slug === slug)?.sprites.find((s) => s.id === doc.guideId)?.guide;
   $("gallery").hidden = true;
