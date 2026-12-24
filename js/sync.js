@@ -7,7 +7,7 @@ import * as db from "./store.js";
 import { encode, decode, toB64, fromB64 } from "./png.js";
 import { flatten, strip, sheet, unsheet } from "./core.js";
 
-const META = ["slug", "id", "w", "h", "kind", "fps", "loop", "layers", "rev", "guideId"];
+const META = ["slug", "id", "w", "h", "kind", "fps", "loop", "layers", "rev", "guideId", "group"];
 const text = (b64) => new TextDecoder().decode(fromB64(b64));
 const pretty = (o) => toB64(new TextEncoder().encode(JSON.stringify(o, null, 1) + "\n"));
 

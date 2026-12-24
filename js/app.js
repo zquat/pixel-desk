@@ -12,7 +12,7 @@ if (location.protocol === "http:" && !["localhost", "127.0.0.1"].includes(locati
 const START = ["#000000", "#ffffff", "#7f7f7f", "#ff0000", "#ff7f00", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#7f00ff", "#ff00ff", "#7f3f00"];
 const ID = /^[a-z0-9]+(_[a-z0-9]+)*$/;
 const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-let packs = [], docs = new Map(), slug = "", show = "all", busy = false, offline = false;
+let packs = [], docs = new Map(), slug = "", show = "all", sort = "group", closed = new Set(), busy = false, offline = false;
 
 const isRemote = async () => { const s = await db.get("kv", "account"); return s?.repo && s?.token ? s : null; };
 
@@ -31,17 +31,39 @@ async function draw() {
   for (const b of $("show").children) b.setAttribute("aria-pressed", b.dataset.v === show);
   const pack = packs.find((p) => p.slug === slug), find = $("find").value.trim().toLowerCase();
   const items = new Map((pack?.sprites || []).map((s) => [s.id, s]));
-  for (const d of docs.values()) if (d.slug === slug) items.set(d.id, { ...items.get(d.id), ...d });
+  for (const d of docs.values()) if (d.slug === slug) items.set(d.id, { ...items.get(d.id), ...d, group: groupOf(d.id) });
   const list = [...items.values()].map((s) => ({ s, done: !!(s.thumb || s.seed) }))
     .filter(({ s, done }) => s.id.includes(find) && (show === "all" || (show === "done") === done))
-    .sort((a, b) => a.s.id.localeCompare(b.s.id));
-  $("sprites").replaceChildren(...list.map(({ s, done }) => el("button", { className: (done ? "" : "todo ") + (s.dirty ? "unsent" : ""), onclick: () => edit(s.id) },
+    .sort((a, b) => (sort === "last" ? (b.s.rev || 0) - (a.s.rev || 0) : sort === "size" ? b.s.w * b.s.h - a.s.w * a.s.h : 0) || a.s.id.localeCompare(b.s.id));
+  $("sort").value = sort;
+  const tile = ({ s, done }) => el("button", { className: (done ? "" : "todo ") + (s.dirty ? "unsent" : ""), onclick: () => edit(s.id) },
     el("span", { className: "pic" }, s.thumb || s.seed || s.guide ? el("img", { src: s.thumb || "data:image/png;base64," + (s.seed || s.guide), alt: "", loading: "lazy" }) : null),
     el("b", { textContent: s.id }),
     el("small", { textContent: `${s.w} × ${s.h}${s.frames > 1 ? `, ${s.frames} frames` : ""}${s.dirty ? " · not sent" : done ? "" : " · to draw"}` }),
-    s.note ? el("small", { textContent: s.note }) : null)));
+    s.note ? el("small", { textContent: s.note }) : null);
+  if (sort !== "group") $("sprites").replaceChildren(...list.map(tile));
+  else $("sprites").replaceChildren(...groups().flatMap((g) => {
+    const here = list.filter(({ s }) => (s.group || OTHER) === g), all = [...items.values()].filter((s) => (s.group || OTHER) === g), key = `${slug}/${g}`;
+    if (!here.length) return [];
+    // A search looks inside closed groups too.
+    const shut = closed.has(key) && !find;
+    return [el("button", { className: "group", attrs: { "aria-expanded": !shut }, onclick: () => { if (!closed.delete(key)) closed.add(key); db.put("kv", "closed", [...closed]); draw(); } },
+      el("b", { textContent: g }), el("small", { textContent: `${all.filter((s) => s.thumb || s.seed).length} of ${all.length} drawn` })), ...shut ? [] : here.map(tile)];
+  }));
   if (!list.length) $("sprites").append(para(packs.length ? "No sprites match." : "No templates yet. Open Settings to connect your art repo, then tap Sync. Or tap New sprite to try the editor now."));
   $("new").disabled = busy; $("sync").disabled = busy;
+}
+
+const OTHER = "Other";
+// The laptop's list decides; a sprite it doesn't know has the group chosen on this device.
+function groupOf(id) {
+  const find = (i) => packs.find((p) => p.slug === slug)?.sprites.find((s) => s.id === i)?.group, d = docs.get(`${slug}/${id}`);
+  return find(id) || d?.group || (d?.guideId && d.guideId !== id && (find(d.guideId) || docs.get(`${slug}/${d.guideId}`)?.group)) || OTHER;
+}
+function groups() {
+  const known = (packs.find((p) => p.slug === slug)?.groups || []).filter((g) => g !== OTHER);
+  const own = [...docs.values()].filter((d) => d.slug === slug).map((d) => groupOf(d.id)).filter((g) => g !== OTHER);
+  return [...new Set([...known, ...own]), OTHER];
 }
 
 const palette = async () => {
@@ -55,7 +77,7 @@ async function edit(id, fresh) {
   let doc = docs.get(key), frames = doc && await db.get("pixels", key);
   if (!doc || !frames) {
     const s = fresh || t;
-    doc = { key, slug, id, w: s.w, h: s.h, kind: s.kind || "still", fps: s.fps || 8, loop: s.loop !== false, layers: [{ name: "Layer 1", visible: true }], rev: 0, guideId: s.guideId || id };
+    doc = { key, slug, id, w: s.w, h: s.h, kind: s.kind || "still", fps: s.fps || 8, loop: s.loop !== false, layers: [{ name: "Layer 1", visible: true }], rev: 0, guideId: s.guideId || id, ...(s.group && s.group !== OTHER ? { group: s.group } : {}) };
     if (s.seed) {
       const img = await decode(fromB64(s.seed));
       // hard edges only: a half-transparent pixel becomes solid or empty
@@ -123,6 +145,7 @@ $("new").onclick = async () => {
   if (!slug) { packs = [{ slug: "sketches", name: "sketches", sprites: [], palette: [] }]; slug = "sketches"; }
   const r = await ask("New sprite", [field("Name", { name: "id", placeholder: "iron_ball", autocapitalize: "none" }),
     el("div", { className: "two" }, field("Width", { name: "w", type: "number", value: 128, inputMode: "numeric" }), field("Height", { name: "h", type: "number", value: 128, inputMode: "numeric" })),
+    el("label", {}, "Group", el("select", { name: "group" }, ...groups().map((g) => el("option", { value: g, textContent: g, selected: g === OTHER })))),
     el("label", { className: "row" }, el("input", { type: "checkbox", name: "anim" }), "Animated (square frames)")],
   [["Cancel", ""], ["Create", "ok", true]], (f) => {
     const id = f.id.value.trim(), w = +f.w.value, h = +f.h.value;
@@ -131,7 +154,7 @@ $("new").onclick = async () => {
     if (![w, h].every((n) => Number.isInteger(n) && n > 0 && n <= MAX_SIDE)) return `Width and height go from 1 to ${MAX_SIDE}.`;
     if (f.anim.checked && w !== h) return "Animated sprites need square frames: use the same width and height.";
   });
-  if (r.value) edit(r.form.id.value.trim(), { w: +r.form.w.value, h: +r.form.h.value, kind: r.form.anim.checked ? "anim" : "still" });
+  if (r.value) edit(r.form.id.value.trim(), { w: +r.form.w.value, h: +r.form.h.value, kind: r.form.anim.checked ? "anim" : "still", group: r.form.group.value });
 };
 
 $("settings").onclick = async () => {
@@ -166,6 +189,7 @@ $("sync").onclick = async () => {
 };
 
 $("find").oninput = draw;
+$("sort").onchange = (e) => { sort = e.target.value; db.put("kv", "sort", sort); draw(); };
 $("show").onclick = (e) => { const v = e.target.closest("button")?.dataset.v; if (v) { show = v; draw(); } };
 
 // Offline copy, and updates that wait until you say so.
@@ -195,5 +219,7 @@ addEventListener("pagehide", saveNow);
 for (const t of ["gesturestart", "dblclick", "contextmenu"]) document.addEventListener(t, (e) => { if (e.target.tagName !== "INPUT") e.preventDefault(); });
 
 slug = await db.get("kv", "slug") || "";
+sort = await db.get("kv", "sort") || "group";
+closed = new Set(await db.get("kv", "closed") || []);
 await draw();
 document.documentElement.dataset.ready = "1";
